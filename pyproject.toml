@@ -1,0 +1,41 @@
+[project]
+name = "name-that-llm"
+version = "0.1.0"
+description = "Workspace for the Kaggle Name That LLM competition"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "ipykernel>=6.29",
+    "kaggle>=1.6",
+    "lightgbm>=4.5",
+    "matplotlib>=3.9",
+    "nbformat>=5.10",
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "pyarrow>=18.0",
+    "scikit-learn>=1.5",
+    "scipy>=1.14",
+    "seaborn>=0.13",
+    "six>=1.16",
+    "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+dl = [
+    "accelerate>=1.0",
+    "datasets>=3.0",
+    "sentencepiece>=0.2",
+    "torch>=2.5",
+    "transformers>=4.46",
+]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

@@ -1,0 +1,31 @@
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Kaggle data, artifacts, and credentials
+data/*
+!data/.gitkeep
+models/*
+!models/.gitkeep
+submissions/*
+!submissions/.gitkeep
+submission.parquet
+kaggle.json
+.env
+*.zip
+*.parquet
+*.csv
+
+# OS / Editor
+.DS_Store
+Thumbs.db
