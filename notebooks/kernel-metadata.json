@@ -1,5 +1,5 @@
 {
-  "id": "<YOUR_KAGGLE_USERNAME>/name-that-llm-baseline",
+  "id": "desmond6101/name-that-llm-baseline",
   "title": "Name That LLM Baseline",
   "code_file": "submission.ipynb",
   "language": "python",
