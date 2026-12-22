@@ -1,0 +1,18 @@
+{
+  "id": "desmond6101/ntl-atlas-policy-search",
+  "title": "NTL Atlas Policy Search",
+  "code_file": "search.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_tpu": false,
+  "enable_internet": false,
+  "competition_sources": [
+    "name-that-llm"
+  ],
+  "dataset_sources": [
+    "stupidxie/ntl-e11b-audit-oofs",
+    "tbn12321/ntl-stack-oof"
+  ]
+}

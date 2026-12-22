@@ -1,0 +1,14 @@
+{
+  "id": "desmond6101/ntl-contextual-specialists",
+  "title": "NTL Contextual Specialists",
+  "code_file": "experiment.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": false,
+  "competition_sources": ["name-that-llm"],
+  "dataset_sources": ["stupidxie/ntl-e11b-audit-oofs"],
+  "model_sources": ["qwen-lm/qwen-3/Transformers/4b-base/1"],
+  "machine_shape": "NvidiaTeslaT4"
+}

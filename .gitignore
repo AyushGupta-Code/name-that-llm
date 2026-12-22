@@ -20,6 +20,7 @@ models/*
 submissions/*
 !submissions/.gitkeep
 search_outputs/
+tier2_outputs/
 oof_cache_sub/
 submission.parquet
 kaggle.json

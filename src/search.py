@@ -37,17 +37,18 @@ from src.tier1.postprocess import (
 from src.validation import compute_balanced_accuracy, validate_submission
 
 # Default search hyperparameter grids for coordinate / evolutionary mutation.
-TYPO_WEIGHTS = [0.0, 0.5, 1.0, 1.5, 2.2, 3.0]
-TYPO_CAPS = [0.15, 0.25, 0.30, 0.45, 0.60]
-TYPO_MARGINS = [0.40, 0.60, 0.80, 1.0]
-GUARD_PENALTIES = [1.0, 0.50, 0.30, 0.15, 0.05]
-SIBLING_STRENGTHS = [0.0, 0.05, 0.10, 0.18, 0.28, 0.40]
-SIBLING_MARGINS = [0.45, 0.65, 0.85, 1.0]
-SINKHORN_STRENGTHS = [0.0, 0.15, 0.30, 0.45, 0.60]
-SINKHORN_MIXES = [0.20, 0.35, 0.55, 0.80, 1.0]
+# Bounds regularized to prevent CV-to-LB overfitting (softer guards & prompt DP).
+TYPO_WEIGHTS = [0.0, 0.5, 1.0, 1.5, 2.0]
+TYPO_CAPS = [0.15, 0.25, 0.30, 0.40]
+TYPO_MARGINS = [0.40, 0.60, 0.80]
+GUARD_PENALTIES = [1.0, 0.50, 0.30, 0.15]
+SIBLING_STRENGTHS = [0.0, 0.05, 0.10, 0.18, 0.25]
+SIBLING_MARGINS = [0.45, 0.65, 0.85]
+SINKHORN_STRENGTHS = [0.0, 0.15, 0.30, 0.45]
+SINKHORN_MIXES = [0.20, 0.35, 0.55, 0.80]
 SINKHORN_TARGETS = ["uniform", "train_prior"]
-DP_BLENDS = [0.0, 0.20, 0.35, 0.50, 0.70, 0.90]
-DP_TEMPS = [0.6, 0.85, 1.0, 1.3, 1.7]
+DP_BLENDS = [0.0, 0.15, 0.25, 0.35, 0.50]
+DP_TEMPS = [0.85, 1.0, 1.25, 1.5, 2.0]
 DP_MAX_EXACTS = [4, 6, 8]
 BLEND_MODES = ["logprob", "prob"]
 
@@ -229,13 +230,43 @@ def _fast_exhaustive_subset_sweep(
             p_sum = prob_stack[idxs].sum(axis=0)
             candidates.append((fast_bal_acc(p_sum.argmax(axis=1)), "prob", subset))
     else:
-        # Singles + pairs + random subsets if M > 14 (e.g. after adding Tier 2/3 models)
+        # When M > 14 (Tier-1 + Tier-2), run singles + pairs + forward greedy + random subsets
+        single_scores = []
         for i in range(m):
             subset = (model_names[i],)
-            candidates.append((fast_bal_acc(lp_stack[i].argmax(axis=1)), "logprob", subset))
+            sc = fast_bal_acc(lp_stack[i].argmax(axis=1))
+            single_scores.append((sc, i))
+            candidates.append((sc, "logprob", subset))
         for i, j in itertools.combinations(range(m), 2):
             subset = (model_names[i], model_names[j])
             candidates.append((fast_bal_acc((lp_stack[i] + lp_stack[j]).argmax(axis=1)), "logprob", subset))
+            candidates.append((fast_bal_acc((prob_stack[i] + prob_stack[j]).argmax(axis=1)), "prob", subset))
+
+        # Forward greedy selection in both logprob and prob spaces
+        for mode_name, stack in (("logprob", lp_stack), ("prob", prob_stack)):
+            chosen: list[int] = []
+            cur_sum = np.zeros_like(stack[0])
+            for _ in range(min(10, m)):
+                best_i, best_sc = -1, -1.0
+                for i in range(m):
+                    if i in chosen:
+                        continue
+                    sc = fast_bal_acc((cur_sum + stack[i]).argmax(axis=1))
+                    if sc > best_sc:
+                        best_sc, best_i = sc, i
+                if best_i < 0:
+                    break
+                chosen.append(best_i)
+                cur_sum = cur_sum + stack[best_i]
+                candidates.append((best_sc, mode_name, tuple(model_names[i] for i in sorted(chosen))))
+
+        # Top-10 exhaustive subsets (2^10 - 1 = 1023 subsets)
+        top10 = [i for _, i in sorted(single_scores, reverse=True)[:10]]
+        for mask in range(1, 1 << len(top10)):
+            idxs = [top10[b] for b in range(len(top10)) if (mask >> b) & 1]
+            subset = tuple(model_names[i] for i in sorted(idxs))
+            candidates.append((fast_bal_acc(lp_stack[idxs].sum(axis=0).argmax(axis=1)), "logprob", subset))
+            candidates.append((fast_bal_acc(prob_stack[idxs].sum(axis=0).argmax(axis=1)), "prob", subset))
 
     candidates.sort(key=lambda x: x[0], reverse=True)
     # Keep top_k plus all single models for baseline logging
@@ -597,6 +628,227 @@ def run_resumable_search(
             inferred_test_groups=cache["test_inferred_groups"],
             train_style=cache["train_style"],
             test_style=cache["test_style"],
+        )
+        pred_labels, _ = predict_test_with_config(
+            best_rec["config"], test_logp, test_artifacts, classes
+        )
+        sub_df = pd.DataFrame(
+            {ID_COL: test_df[ID_COL].reset_index(drop=True), TARGET_COL: pred_labels}
+        )
+        validate_submission(sub_df, test_df, valid_labels=classes)
+        sub_path = work_path / SUBMISSION_FILENAME
+        sub_df.to_parquet(sub_path, index=False)
+        print(f"[search] Wrote validated best submission to {sub_path} ({len(sub_df)} rows)", flush=True)
+
+    return {"best": best_rec, "report": report}
+
+
+def run_search_from_cached_oof(
+    train_df: pd.DataFrame,
+    test_df: pd.DataFrame,
+    oof_logp: dict[str, np.ndarray],
+    test_logp: dict[str, np.ndarray],
+    classes: np.ndarray,
+    y_idx: np.ndarray,
+    folds: np.ndarray,
+    oof_inferred_groups: np.ndarray,
+    test_inferred_groups: np.ndarray,
+    work_dir: Path | str = "search_outputs",
+    train_style: np.ndarray | None = None,
+    test_style: np.ndarray | None = None,
+    seed: int = DEFAULT_SEED,
+    time_budget_minutes: float = 20.0,
+    max_trials: int = 3000,
+    stability_penalty: float = 0.15,
+    write_submission: bool = True,
+) -> dict[str, Any]:
+    """Run Stage-2 3-phase Nested-CV permutation search over any dict of cached OOF/test log-probs."""
+    t_start = time.monotonic()
+    work_path = Path(work_dir)
+    work_path.mkdir(parents=True, exist_ok=True)
+    results_jsonl = work_path / "search_results.jsonl"
+
+    active_models = sorted(oof_logp.keys())
+    train_texts = train_df[TEXT_COL].fillna("").astype(str).to_numpy()
+    test_texts = test_df[TEXT_COL].fillna("").astype(str).to_numpy()
+    oof_artifacts = build_oof_postprocess_artifacts(
+        train_texts=train_texts,
+        y_idx=y_idx,
+        folds=folds,
+        labels=classes,
+        inferred_oof_groups=oof_inferred_groups,
+        train_style=train_style,
+    )
+
+    records: list[dict[str, Any]] = []
+    seen_hashes: set[str] = set()
+    if results_jsonl.exists():
+        for line in results_jsonl.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            rec = json.loads(line)
+            if rec["hash"] not in seen_hashes:
+                seen_hashes.add(rec["hash"])
+                records.append(rec)
+        print(f"[search] Resumed {len(records)} previous trials from {results_jsonl}", flush=True)
+
+    best_robust = max(records, key=lambda r: r["robust_score"]) if records else None
+    last_ckpt = time.monotonic()
+
+    def save_checkpoint(force: bool = False) -> None:
+        nonlocal last_ckpt
+        now = time.monotonic()
+        if not force and (now - last_ckpt) < 20.0:
+            return
+        last_ckpt = now
+        if not records:
+            return
+        report = compute_nested_cv_report(records, stability_penalty=stability_penalty)
+        ranked = sorted(records, key=lambda r: r["robust_score"], reverse=True)
+        (work_path / "best_config.json").write_text(json.dumps(ranked[0], indent=2))
+        (work_path / "top_configs.json").write_text(json.dumps(ranked[:20], indent=2))
+        (work_path / "nested_cv_report.json").write_text(json.dumps(report, indent=2))
+
+    def try_eval(cfg: dict[str, Any], phase: str) -> dict[str, Any] | None:
+        nonlocal best_robust
+        h = config_hash(cfg)
+        if h in seen_hashes:
+            return None
+        rec = evaluate_config_per_fold(
+            cfg, oof_logp, y_idx, folds, oof_artifacts, stability_penalty=stability_penalty
+        )
+        rec["phase"] = phase
+        rec["elapsed_s"] = round(time.monotonic() - t_start, 2)
+        seen_hashes.add(h)
+        records.append(rec)
+        with results_jsonl.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec) + "\n")
+        if best_robust is None or rec["robust_score"] > best_robust["robust_score"]:
+            best_robust = rec
+            print(
+                f"[NEW BEST | {phase:<12} | trial {len(records):>4}] "
+                f"robust={rec['robust_score']:.5f} oof={rec['overall_oof']:.5f} "
+                f"mean={rec['mean_fold']:.5f}±{rec['std_fold']:.5f}",
+                flush=True,
+            )
+            save_checkpoint(force=True)
+        else:
+            save_checkpoint(force=False)
+        return rec
+
+    deadline = time.monotonic() + max(time_budget_minutes, 0.1) * 60.0
+
+    def has_budget() -> bool:
+        return (len(records) == 0) or (time.monotonic() < deadline and len(records) < max_trials)
+
+    print(f"[phase 1] Running subset sweep across {len(active_models)} cached models...", flush=True)
+    phase1_cfgs = _fast_exhaustive_subset_sweep(oof_logp, y_idx, folds, active_models, top_k=30)
+    for cfg in phase1_cfgs:
+        if not has_budget():
+            break
+        try_eval(cfg, phase="p1_subset")
+
+    print("[phase 2] Running exhaustive post-processing toggle & order permutations...", flush=True)
+    top_base = sorted(records, key=lambda r: r["robust_score"], reverse=True)[:4]
+    pp_defaults = {
+        "typo": {"typo_weight": 1.5, "typo_cap": 0.30, "typo_margin_gate": 0.60},
+        "guard": {"guard_penalty": 0.15},
+        "sib": {"sibling_strength": 0.12, "sibling_margin_gate": 0.65},
+        "sink": {"sinkhorn_strength": 0.30, "sinkhorn_mix": 0.35, "sinkhorn_target": "uniform"},
+        "dp": {"dp_blend": 0.35, "dp_temp": 1.0, "dp_max_exact": 6},
+    }
+    for base_rec in top_base:
+        for bits in itertools.product([0, 1], repeat=5):
+            if not has_budget():
+                break
+            if sum(bits) == 0:
+                continue
+            cand = json.loads(json.dumps(base_rec["config"]))
+            if bits[0]:
+                cand.update(pp_defaults["typo"])
+            if bits[1]:
+                cand.update(pp_defaults["guard"])
+            if bits[2]:
+                cand.update(pp_defaults["sib"])
+            if bits[3]:
+                cand.update(pp_defaults["sink"])
+            if bits[4]:
+                cand.update(pp_defaults["dp"])
+            try_eval(cand, phase="p2_pp_grid")
+
+    top_after_grid = sorted(records, key=lambda r: r["robust_score"], reverse=True)[:2]
+    for rec in top_after_grid:
+        cfg = rec["config"]
+        active_steps = []
+        if cfg["typo_weight"] > 0:
+            active_steps.append("typography")
+        if cfg["guard_penalty"] < 1.0:
+            active_steps.append("guards")
+        if cfg["sibling_strength"] > 0:
+            active_steps.append("sibling")
+        if cfg["sinkhorn_strength"] > 0:
+            active_steps.append("sinkhorn")
+        if cfg["dp_blend"] > 0:
+            active_steps.append("prompt_dp")
+        inactive_steps = [s for s in DEFAULT_PP_ORDER if s not in active_steps]
+        if len(active_steps) >= 2:
+            for perm in itertools.permutations(active_steps):
+                if not has_budget():
+                    break
+                cand = json.loads(json.dumps(cfg))
+                cand["pp_order"] = list(perm) + inactive_steps
+                try_eval(cand, phase="p2_pp_order")
+
+    print("[phase 3] Running continuous evolutionary & coordinate refinement...", flush=True)
+    rng = np.random.default_rng(seed + len(records))
+    stagnant_steps = 0
+    while has_budget():
+        ranked = sorted(records, key=lambda r: r["robust_score"], reverse=True)
+        elite = ranked[: min(15, len(ranked))]
+        parent = elite[int(rng.integers(0, len(elite)))]["config"]
+        partner = elite[int(rng.integers(0, len(elite)))]["config"] if len(elite) > 1 else None
+        cand = _mutate_config(parent, active_models, rng, partner=partner)
+        res = try_eval(cand, phase="p3_evolve")
+        if res is None:
+            stagnant_steps += 1
+            if stagnant_steps > 200:
+                k = int(rng.integers(1, min(9, len(active_models) + 1)))
+                chosen = rng.choice(active_models, size=k, replace=False)
+                rand_w = rng.dirichlet(np.ones(k))
+                rand_cfg = {
+                    "weights": {str(m): float(w) for m, w in zip(chosen, rand_w, strict=True)},
+                    "blend_mode": str(rng.choice(BLEND_MODES)),
+                    "typo_weight": float(rng.choice(TYPO_WEIGHTS)),
+                    "guard_penalty": float(rng.choice(GUARD_PENALTIES)),
+                    "sibling_strength": float(rng.choice(SIBLING_STRENGTHS)),
+                    "sinkhorn_strength": float(rng.choice(SINKHORN_STRENGTHS)),
+                    "sinkhorn_target": str(rng.choice(SINKHORN_TARGETS)),
+                    "dp_blend": float(rng.choice(DP_BLENDS)),
+                    "dp_temp": float(rng.choice(DP_TEMPS)),
+                    "pp_order": list(rng.permutation(list(DEFAULT_PP_ORDER))),
+                }
+                try_eval(rand_cfg, phase="p3_restart")
+                stagnant_steps = 0
+        else:
+            stagnant_steps = 0
+
+    save_checkpoint(force=True)
+    report = compute_nested_cv_report(records, stability_penalty=stability_penalty)
+    best_rec = max(records, key=lambda r: r["robust_score"])
+
+    print("\n=== SEARCH COMPLETE ===", flush=True)
+    print(json.dumps(report, indent=2), flush=True)
+
+    if write_submission:
+        test_artifacts = build_test_postprocess_artifacts(
+            train_texts=train_texts,
+            y_idx=y_idx,
+            test_texts=test_texts,
+            labels=classes,
+            inferred_test_groups=test_inferred_groups,
+            train_style=train_style,
+            test_style=test_style,
         )
         pred_labels, _ = predict_test_with_config(
             best_rec["config"], test_logp, test_artifacts, classes

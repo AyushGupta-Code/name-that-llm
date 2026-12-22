@@ -15,6 +15,22 @@ from sklearn.preprocessing import StandardScaler
 
 from src.tier1.features import TYPOGRAPHY_MARKS, extract_stylometric_features
 
+# Pure Unicode punctuation invariants safe for soft forbidden-character guards
+# (excludes discourse phrases like "In conclusion" which overfit 150 train prompts).
+GUARD_TYPOGRAPHY_MARKS: tuple[str, ...] = (
+    " — ",
+    "—",
+    "–",
+    "’",
+    "‘",
+    "“",
+    "”",
+    '"',
+    "«",
+    "»",
+    "…",
+)
+
 DEFAULT_PP_ORDER: tuple[str, ...] = (
     "typography",
     "guards",
@@ -106,22 +122,24 @@ def fit_typography_evidence(
     return ev, length_gate * coverage_gate, Xte
 
 
+def _guard_presence(texts: Sequence[str]) -> np.ndarray:
+    return np.asarray(
+        [[float(mark in str(text)) for mark in GUARD_TYPOGRAPHY_MARKS] for text in texts],
+        dtype=np.float32,
+    )
+
+
 def fit_guard_forbidden_mask(
     query_texts: Sequence[str],
     train_texts: Sequence[str],
     train_y_idx: np.ndarray,
     n_classes: int,
-    min_global_hits: int = 8,
+    min_global_hits: int = 12,
     max_class_rate: float = 0.0,
 ) -> np.ndarray:
-    """Learn soft typography forbidden mask (N_query, C) strictly from training folds.
-
-    A (query, class) entry is flagged True if the query contains a typography marker
-    that appeared at least `min_global_hits` times in training overall, yet had
-    occurrence rate <= `max_class_rate` for that class in training.
-    """
-    Xtr = _typography_presence(train_texts)
-    Xte = _typography_presence(query_texts)
+    """Learn soft Unicode punctuation forbidden mask (N_query, C) strictly from training folds."""
+    Xtr = _guard_presence(train_texts)
+    Xte = _guard_presence(query_texts)
     y = np.asarray(train_y_idx, dtype=np.int64)
     freq = np.maximum(np.bincount(y, minlength=n_classes).astype(np.float64), 1.0)
     hits = np.asarray([Xtr[y == k].sum(axis=0) for k in range(n_classes)], dtype=np.float64)

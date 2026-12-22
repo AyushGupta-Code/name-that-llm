@@ -1,0 +1,23 @@
+{
+  "id": "desmond6101/name-that-llm-tier-2-gpu-pipeline",
+  "title": "Name That LLM Tier 2 GPU Pipeline",
+  "code_file": "tier2_search.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": false,
+  "dataset_sources": [
+    "desmond6101/name-that-llm-tier-1-search-checkpoint"
+  ],
+  "competition_sources": [
+    "name-that-llm"
+  ],
+  "kernel_sources": [],
+  "model_sources": [
+    "qwen-lm/qwen-3-embedding/Transformers/4b/1",
+    "qwen-lm/qwen-3/Transformers/4b-base/1",
+    "answer-ai/modernbert/Transformers/large/2"
+  ]
+}
